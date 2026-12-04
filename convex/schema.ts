@@ -115,6 +115,8 @@ export default defineSchema({
     label: v.optional(v.string()),
     name: v.string(),
     street: v.string(),
+    // Suburb or local area; couriers need it to find the address.
+    suburb: v.optional(v.string()),
     city: v.string(),
     province: v.optional(v.string()),
     postalCode: v.string(),
@@ -185,6 +187,7 @@ export default defineSchema({
     shippingSnapshot: v.optional(v.object({
       name: v.string(),
       street: v.string(),
+      suburb: v.optional(v.string()),
       city: v.string(),
       province: v.optional(v.string()),
       postalCode: v.string(),
@@ -360,6 +363,74 @@ export default defineSchema({
     registrationNumber: v.optional(v.string()),
     // Last invoice number handed out.
     invoiceCounter: v.optional(v.number()),
+    // The Courier Guy: when on, paid orders are booked with them automatically.
+    tcgEnabled: v.optional(v.boolean()),
+    // Ship Logic service level code used for every booking, e.g. "ECO".
+    tcgServiceLevel: v.optional(v.string()),
+    // Where the driver collects parcels, and who they ask for.
+    tcgCollection: v.optional(v.object({
+      company: v.string(),
+      contactName: v.string(),
+      phone: v.string(),
+      email: v.string(),
+      street: v.string(),
+      suburb: v.optional(v.string()),
+      city: v.string(),
+      province: v.string(),
+      postalCode: v.string(),
+    })),
+    // The parcel every order is booked as, until products carry box sizes.
+    tcgParcel: v.optional(v.object({
+      lengthCm: v.number(),
+      widthCm: v.number(),
+      heightCm: v.number(),
+      weightKg: v.number(),
+    })),
   })
     .index("by_key", ["key"]),
+
+  // A booking with The Courier Guy (Ship Logic) for an order.
+  shipments: defineTable({
+    orderId: v.id("orders"),
+    status: v.union(
+      v.literal("booking"),
+      v.literal("booked"),
+      v.literal("collected"),
+      v.literal("in_transit"),
+      v.literal("out_for_delivery"),
+      v.literal("delivered"),
+      v.literal("problem"),
+      v.literal("cancelled"),
+      v.literal("failed")
+    ),
+    // Ship Logic's id for the shipment; the waybill is fetched with it.
+    tcgShipmentId: v.optional(v.number()),
+    // Short reference for the API; the custom one is printed on the waybill.
+    shortTrackingReference: v.optional(v.string()),
+    trackingReference: v.optional(v.string()),
+    serviceLevelCode: v.optional(v.string()),
+    // Ship Logic's own status word, e.g. "at-hub".
+    tcgStatus: v.optional(v.string()),
+    // Rand the courier charged, when it says.
+    charge: v.optional(v.number()),
+    waybillStorageId: v.optional(v.id("_storage")),
+    error: v.optional(v.string()),
+    lastEventAt: v.optional(v.number()),
+  })
+    .index("by_orderId", ["orderId"])
+    .index("by_trackingReference", ["trackingReference"])
+    .index("by_shortTrackingReference", ["shortTrackingReference"]),
+
+  // Tracking events for a shipment, as reported by the courier.
+  shipmentEvents: defineTable({
+    shipmentId: v.id("shipments"),
+    // Ship Logic's event id, so an event seen twice is stored once.
+    tcgEventId: v.number(),
+    status: v.string(),
+    message: v.optional(v.string()),
+    location: v.optional(v.string()),
+    occurredAt: v.number(),
+  })
+    .index("by_shipmentId", ["shipmentId"])
+    .index("by_shipment_event", ["shipmentId", "tcgEventId"]),
 });

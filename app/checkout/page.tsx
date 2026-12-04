@@ -37,6 +37,7 @@ const addressSchema = z.object({
   label: z.string().min(1, 'Label is required'),
   name: z.string().min(2, 'Full name is required'),
   street: z.string().min(5, 'Street address is required'),
+  suburb: z.string().trim().min(2, 'Suburb is required'),
   city: z.string().min(2, 'City is required'),
   province: z.string().min(2, 'Province is required'),
   postalCode: z.string().min(4, 'Valid postal code is required'),
@@ -56,6 +57,7 @@ const defaultAddressValues: AddressFormData = {
   label: 'Home',
   name: '',
   street: '',
+  suburb: '',
   city: '',
   province: '',
   postalCode: '',
@@ -431,6 +433,7 @@ interface AddressStepProps {
     label?: string
     name: string
     street: string
+    suburb?: string
     city: string
     province?: string
     postalCode: string
@@ -504,6 +507,7 @@ function AddressStep({
                 </div>
                 <p className="text-sm text-foreground">{addr.name}</p>
                 <p className="text-sm text-muted-foreground">{addr.street}</p>
+                {addr.suburb && <p className="text-sm text-muted-foreground">{addr.suburb}</p>}
                 <p className="text-sm text-muted-foreground">
                   {addr.city}, {addr.province} {addr.postalCode}
                 </p>
@@ -550,6 +554,15 @@ function AddressStep({
                 aria-invalid={errors.street ? true : undefined} className={`input-styled ${errors.street ? 'border-red-500 focus:border-red-500' : ''}`}
               />
               {errors.street && <p role="alert" className="text-xs text-red-600 mt-1">{errors.street.message}</p>}
+            </div>
+            <div>
+              <label htmlFor="checkout-suburb" className="block text-sm font-medium text-foreground mb-1">Suburb *</label>
+              <input
+                id="checkout-suburb" autoComplete="address-level3" {...register('suburb')}
+                placeholder="Sandton"
+                aria-invalid={errors.suburb ? true : undefined} className={`input-styled ${errors.suburb ? 'border-red-500 focus:border-red-500' : ''}`}
+              />
+              {errors.suburb && <p role="alert" className="text-xs text-red-600 mt-1">{errors.suburb.message}</p>}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -655,6 +668,7 @@ interface ReviewStepProps {
     label?: string
     name: string
     street: string
+    suburb?: string
     city: string
     province?: string
     postalCode: string
@@ -716,6 +730,7 @@ function ReviewStep({
         </h3>
         <p className="font-medium text-foreground">{selectedAddress.name}</p>
         <p className="text-sm text-muted-foreground">{selectedAddress.street}</p>
+        {selectedAddress.suburb && <p className="text-sm text-muted-foreground">{selectedAddress.suburb}</p>}
         <p className="text-sm text-muted-foreground">
           {selectedAddress.city}, {selectedAddress.province} {selectedAddress.postalCode}
         </p>
@@ -1023,6 +1038,7 @@ function GuestDetailsStep({
           {field('name', 'Full Name', { autoComplete: 'name', placeholder: 'Full name' })}
         </div>
         {field('street', 'Street Address', { autoComplete: 'street-address', placeholder: '123 Main Street, Apt 4B' })}
+        {field('suburb', 'Suburb', { autoComplete: 'address-level3', placeholder: 'Sandton' })}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {field('city', 'City', { autoComplete: 'address-level2', placeholder: 'Johannesburg' })}
           {field('province', 'Province', { autoComplete: 'address-level1', placeholder: 'Gauteng' })}

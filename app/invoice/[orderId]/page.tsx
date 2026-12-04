@@ -86,7 +86,7 @@ function Invoice() {
             {buyer.name && <p className={buyer.company ? 'text-slate-600' : 'font-medium'}>{buyer.name}</p>}
             {buyer.address && (
               <p className="text-slate-600">
-                {buyer.address.street}, {buyer.address.city}
+                {buyer.address.street}, {buyer.address.suburb ? `${buyer.address.suburb}, ` : ''}{buyer.address.city}
                 {buyer.address.province ? `, ${buyer.address.province}` : ''} {buyer.address.postalCode}, {buyer.address.country}
               </p>
             )}

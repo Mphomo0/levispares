@@ -13,6 +13,7 @@ import { useMutation, useQuery } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { toast } from 'sonner'
 import InvoiceDetailsCard from '@/components/admin/InvoiceDetailsCard'
+import CourierSettingsCard from '@/components/admin/CourierSettingsCard'
 
 export default function AdminSettingsPage() {
   const resetAllData = useMutation(api.admin.resetAllData)
@@ -153,6 +154,8 @@ export default function AdminSettingsPage() {
       </div>
 
       <InvoiceDetailsCard />
+
+      <CourierSettingsCard />
 
       {/* Store Stats Configuration */}
       <Card>

@@ -285,7 +285,7 @@ export default function UserProfilePage() {
                         </div>
                         <p className="text-sm text-muted-foreground">{addr.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          {addr.street}, {addr.city}, {addr.province} {addr.postalCode}
+                          {addr.street}, {addr.suburb ? `${addr.suburb}, ` : ''}{addr.city}, {addr.province} {addr.postalCode}
                         </p>
                         <p className="text-xs text-muted-foreground">{addr.phone}</p>
                       </div>

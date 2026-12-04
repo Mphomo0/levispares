@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatPrice } from '@/lib/format'
+import { getErrorMessage } from '@/lib/errors'
 
 const money = (n: number) =>
   `${formatPrice(n)}`
@@ -75,6 +76,7 @@ export default function OrderDetailsDialog({
                 <address className="not-italic text-muted-foreground">
                   <p className="text-foreground">{order.shippingAddress.name}</p>
                   <p>{order.shippingAddress.street}</p>
+                  {order.shippingAddress.suburb && <p>{order.shippingAddress.suburb}</p>}
                   <p>
                     {[order.shippingAddress.city, order.shippingAddress.province, order.shippingAddress.postalCode]
                       .filter(Boolean)
@@ -94,6 +96,8 @@ export default function OrderDetailsDialog({
                 <p className="text-muted-foreground">No delivery address on this order.</p>
               )}
             </section>
+
+            <CourierPanel orderId={order._id} orderStatus={order.status} />
 
             {(order.status === 'shipped' || order.status === 'delivered' || order.courier || order.trackingNumber) && (
               <Tracking key={order._id} id={order._id} courier={order.courier} trackingNumber={order.trackingNumber} />
@@ -192,6 +196,119 @@ function Tracking({ id, courier, trackingNumber }: { id: Id<'orders'>; courier?:
         </button>
       </div>
       <p className="mt-1 text-xs text-muted-foreground">Customers see this on their order page. It is emailed when the order is marked shipped.</p>
+    </section>
+  )
+}
+
+const SHIPMENT_LABELS: Record<string, string> = {
+  booking: 'Booking…',
+  booked: 'Booked, waiting for collection',
+  collected: 'Collected by the driver',
+  in_transit: 'In transit',
+  out_for_delivery: 'Out for delivery',
+  delivered: 'Delivered',
+  problem: 'Problem reported by the courier',
+  cancelled: 'Cancelled',
+  failed: 'Booking failed',
+}
+
+/** The Courier Guy booking for the order: waybill, tracking and the staff actions on it. */
+function CourierPanel({ orderId, orderStatus }: { orderId: Id<'orders'>; orderStatus: string }) {
+  const data = useQuery(api.courier.forOrder, { orderId })
+  const rebook = useMutation(api.courier.rebook)
+  const cancel = useMutation(api.courier.cancel)
+  const refresh = useMutation(api.courier.refresh)
+  const retryWaybill = useMutation(api.courier.retryWaybill)
+  const [busy, setBusy] = useState(false)
+
+  if (!data || (!data.enabled && !data.shipment)) return null
+  const s = data.shipment
+  const canBook = data.enabled && orderStatus !== 'pending' && orderStatus !== 'cancelled' && (!s || s.status === 'failed' || s.status === 'cancelled')
+
+  const run = async (action: () => Promise<unknown>, done: string) => {
+    setBusy(true)
+    try {
+      await action()
+      toast.success(done)
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'That did not work'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const buttonClass = 'rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-60'
+
+  return (
+    <section>
+      <h4 className="font-semibold mb-2">The Courier Guy</h4>
+      <div className="rounded-lg border p-3 space-y-3">
+        {s ? (
+          <div className="space-y-1">
+            <p className="font-medium">{SHIPMENT_LABELS[s.status] ?? s.status}</p>
+            <p className="text-muted-foreground">
+              {s.trackingReference && <>Tracking <span className="font-mono text-foreground">{s.trackingReference}</span></>}
+              {s.serviceLevelCode && <> · {s.serviceLevelCode}</>}
+              {s.charge !== undefined && <> · {money(s.charge)}</>}
+            </p>
+            {s.error && <p className="text-red-700">{s.error}</p>}
+          </div>
+        ) : (
+          <p className="text-muted-foreground">Not booked yet.</p>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          {s?.waybillUrl && (
+            <a href={s.waybillUrl} target="_blank" rel="noopener" className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white">
+              Print waybill
+            </a>
+          )}
+          {s?.trackingReference && !s.hasWaybill && s.status !== 'cancelled' && (
+            <button disabled={busy} onClick={() => run(() => retryWaybill({ orderId }), 'Fetching the waybill…')} className={buttonClass}>
+              Get waybill
+            </button>
+          )}
+          {canBook && (
+            <button disabled={busy} onClick={() => run(() => rebook({ orderId }), 'Booking with The Courier Guy…')} className={buttonClass}>
+              {s ? 'Book again' : 'Book now'}
+            </button>
+          )}
+          {s?.trackingReference && s.status !== 'cancelled' && (
+            <button disabled={busy} onClick={() => run(() => refresh({ orderId }), 'Checking tracking…')} className={buttonClass}>
+              Refresh tracking
+            </button>
+          )}
+          {s?.canCancel && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm('Cancel this courier booking? The charge is reversed because the parcel has not been collected. The order itself stays as it is.')) {
+                  void run(() => cancel({ orderId }), 'Cancelling the booking…')
+                }
+              }}
+              className={`${buttonClass} text-red-700`}
+            >
+              Cancel booking
+            </button>
+          )}
+        </div>
+
+        {s && s.events.length > 0 && (
+          <ol className="border-t pt-2 space-y-1">
+            {s.events.map((e, i) => (
+              <li key={i} className="flex gap-3 text-xs">
+                <span className="text-muted-foreground shrink-0 w-32">
+                  {new Date(e.occurredAt).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' })}
+                </span>
+                <span>
+                  {e.status.replace(/-/g, ' ')}
+                  {e.message ? ` · ${e.message}` : ''}
+                  {e.location ? ` · ${e.location}` : ''}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
     </section>
   )
 }

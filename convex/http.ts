@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { emailConfigured, sendEmail } from "./lib/email";
 import { parsePartRequest, partRequestEmail } from "./lib/partRequest";
 import { contactEmail, parseContactMessage } from "./lib/contactMessage";
+import { safeEqual, webhookReferences } from "./lib/tcg";
 
 const http = httpRouter();
 
@@ -105,5 +106,31 @@ http.route({
   ),
 });
 http.route({ path: "/contact", method: "OPTIONS", handler: preflight });
+
+/**
+ * The Courier Guy (Ship Logic) webhook for tracking events. Its payloads are
+ * not signed, so the URL carries a secret token, and an event is only a hint:
+ * the shipment is fetched from the API again before anything changes.
+ */
+http.route({
+  path: "/courier/webhook",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const secret = process.env.TCG_WEBHOOK_SECRET;
+    const token = new URL(request.url).searchParams.get("token") ?? "";
+    if (!secret || !safeEqual(token, secret)) return new Response("Unauthorized", { status: 401 });
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response("Invalid JSON", { status: 400 });
+    }
+    // Dimension changes arrive as an array; each entry names its shipment.
+    const references = (Array.isArray(body) ? body : [body]).flatMap(webhookReferences);
+    if (references.length > 0) await ctx.runMutation(internal.courier.webhookHint, { references: [...new Set(references)] });
+    return new Response("OK", { status: 200 });
+  }),
+});
 
 export default http;
