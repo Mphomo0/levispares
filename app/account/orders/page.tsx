@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import Link from 'next/link'
 import { useUser } from '@clerk/nextjs'
 import { useQuery } from 'convex/react'
+import ParcelTracking from '@/components/account/ParcelTracking'
 import { api } from '@/convex/_generated/api'
 import { isPaidOrder, orderStatusLabel } from '@/lib/orders'
 import { formatPrice } from '@/lib/format'
@@ -184,6 +185,7 @@ export default function OrdersPage() {
                     </div>
                   </div>
                 </div>
+                {order.courier === 'The Courier Guy' && <ParcelTracking orderId={order._id} />}
                 <ReturnRequest orderId={order._id} />
                 </div>
               ))}

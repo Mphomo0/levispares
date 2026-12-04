@@ -169,6 +169,7 @@ function SuccessContent() {
                   <h3 className="font-semibold text-foreground mb-2">Shipping To</h3>
                   <p className="text-sm text-foreground">{order.shippingAddress.name}</p>
                   <p className="text-sm text-muted-foreground">{order.shippingAddress.street}</p>
+                  {order.shippingAddress.suburb && <p className="text-sm text-muted-foreground">{order.shippingAddress.suburb}</p>}
                   <p className="text-sm text-muted-foreground">
                     {order.shippingAddress.city}, {order.shippingAddress.province} {order.shippingAddress.postalCode}
                   </p>

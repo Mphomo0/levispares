@@ -7,6 +7,7 @@ import { clearCartAfterPayment } from "./carts";
 import { applyPromotion, countPromotionUse } from "./promotions";
 import { assignInvoiceNumber } from "./invoices";
 import { internal } from "./_generated/api";
+import { cancelShipmentForOrder, scheduleBookingIfEnabled } from "./courier";
 
 // Stock is held back for an order from the moment it is paid until it is
 // cancelled (or moved back to pending).
@@ -397,6 +398,7 @@ export const create = mutation({
         shippingSnapshot = {
           name: address.name,
           street: address.street,
+          suburb: address.suburb,
           city: address.city,
           province: address.province,
           postalCode: address.postalCode,
@@ -462,6 +464,7 @@ export const createGuest = mutation({
     address: v.object({
       name: v.string(),
       street: v.string(),
+      suburb: v.optional(v.string()),
       city: v.string(),
       province: v.optional(v.string()),
       postalCode: v.string(),
@@ -491,7 +494,7 @@ export const createGuest = mutation({
       ...pricing.fields,
       ...companyFields(args.company),
       guestEmail: email,
-      shippingSnapshot: address,
+      shippingSnapshot: { ...address, suburb: address.suburb || undefined },
       notes: args.notes,
     };
 
@@ -744,6 +747,7 @@ export const markPaid = mutation({
     if (order.promotionId) await countPromotionUse(ctx, order.promotionId);
     await ctx.scheduler.runAfter(0, internal.orderEmails.send, { orderId: args.id, kind: "confirmation" });
     await ctx.scheduler.runAfter(0, internal.orderEmails.send, { orderId: args.id, kind: "newOrder" });
+    await scheduleBookingIfEnabled(ctx, args.id);
   },
 });
 
@@ -793,6 +797,9 @@ export const updateStatus = mutation({
     });
     // An order marked paid by hand (e.g. an EFT) gets its invoice then.
     if (shouldBeDeducted) await assignInvoiceNumber(ctx, args.id);
+    if (args.status === "cancelled" && order.status !== "cancelled") await cancelShipmentForOrder(ctx, args.id);
+    // Paid by hand (e.g. an EFT): book the courier as a paid Ozow order would be.
+    if (args.status === "paid" && order.status === "pending") await scheduleBookingIfEnabled(ctx, args.id);
 
     // Let the customer know when their order moves on. Cancelling a checkout
     // that was never paid for is not worth an email.

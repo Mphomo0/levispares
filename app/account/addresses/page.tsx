@@ -18,6 +18,7 @@ const emptyForm = {
   label: 'Home',
   name: '',
   street: '',
+  suburb: '',
   city: '',
   province: '',
   postalCode: '',
@@ -56,6 +57,7 @@ export default function AddressesPage() {
       label: addr.label ?? 'Home',
       name: addr.name,
       street: addr.street,
+      suburb: addr.suburb ?? '',
       city: addr.city,
       province: addr.province ?? '',
       postalCode: addr.postalCode,
@@ -71,6 +73,7 @@ export default function AddressesPage() {
     if (
       !form.name.trim() ||
       !form.street.trim() ||
+      !form.suburb.trim() ||
       !form.city.trim() ||
       !form.province.trim() ||
       !form.postalCode.trim() ||
@@ -191,6 +194,15 @@ export default function AddressesPage() {
                 value={form.street}
                 onChange={(e) => setForm({ ...form, street: e.target.value })}
                 placeholder="123 Main Street, Apt 4B"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="suburb">Suburb *</Label>
+              <Input
+                id="suburb" autoComplete="address-level3"
+                value={form.suburb}
+                onChange={(e) => setForm({ ...form, suburb: e.target.value })}
+                placeholder="Sandton"
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -393,6 +405,9 @@ export default function AddressesPage() {
                   <p className="text-sm text-muted-foreground">
                     {address.street}
                   </p>
+                  {address.suburb && (
+                    <p className="text-sm text-muted-foreground">{address.suburb}</p>
+                  )}
                   <p className="text-sm text-muted-foreground">
                     {address.city}, {address.province} {address.postalCode}
                   </p>
