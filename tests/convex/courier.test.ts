@@ -234,6 +234,29 @@ describe('booking paid orders with The Courier Guy', () => {
     await t.action(internal.courier.cancelShipment, { shipmentId: shipment._id })
     expect(calls.find((c) => c.url.endsWith('/shipments/cancel'))?.body).toEqual({ tracking_reference: 'G9G' })
     expect((await shipmentsFor(t, orderId))[0].status).toBe('cancelled')
+    // The parcel never left, so the order no longer claims a courier or tracking number.
+    const order = (await t.run((ctx) => ctx.db.get(orderId)))!
+    expect(order.courier).toBeUndefined()
+    expect(order.trackingNumber).toBeUndefined()
+  })
+
+  it('clears the tracking number when the booking is cancelled in the courier portal', async () => {
+    const t = setup()
+    const s = await seed(t)
+    await enableCourier(t)
+    const orderId = await paidOrder(t, s)
+    fakeShipLogic()
+    await t.action(internal.courier.bookShipment, { orderId })
+    const [shipment] = await shipmentsFor(t, orderId)
+
+    await t.mutation(internal.courier.applyTracking, {
+      shipmentId: shipment._id, tcgStatus: 'cancelled',
+      events: [{ tcgEventId: 5, status: 'cancelled', occurredAt: Date.now() }],
+    })
+    const order = (await t.run((ctx) => ctx.db.get(orderId)))!
+    expect(order).toMatchObject({ status: 'processing' })
+    expect(order.trackingNumber).toBeUndefined()
+    expect(await asUser(t, 'user_a').query(api.courier.trackingForCustomer, { orderId })).toBeNull()
   })
 })
 

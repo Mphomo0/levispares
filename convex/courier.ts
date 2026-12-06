@@ -360,9 +360,19 @@ export const cancelShipment = internalAction({
 export const recordCancelled = internalMutation({
   args: { shipmentId: v.id("shipments") },
   handler: async (ctx, args) => {
+    const shipment = await ctx.db.get(args.shipmentId);
+    if (!shipment) return;
     await ctx.db.patch(args.shipmentId, { status: "cancelled", error: undefined });
+    await clearOrderTracking(ctx, shipment);
   },
 });
+
+/** A cancelled booking was never sent: take its courier and tracking number off the order. */
+async function clearOrderTracking(ctx: MutationCtx, shipment: Doc<"shipments">) {
+  const order = await ctx.db.get(shipment.orderId);
+  if (!order || order.courier !== TCG_COURIER_NAME || order.trackingNumber !== shipment.trackingReference) return;
+  await ctx.db.patch(order._id, { courier: undefined, trackingNumber: undefined });
+}
 
 export const recordCancelFailed = internalMutation({
   args: { shipmentId: v.id("shipments"), error: v.string() },
@@ -429,6 +439,8 @@ export const applyTracking = internalMutation({
     const latest = args.tcgStatus ?? [...args.events].sort((a, b) => b.occurredAt - a.occurredAt)[0]?.status;
     const status = (latest && mapStatus(latest)) || shipment.status;
     await ctx.db.patch(args.shipmentId, { status, tcgStatus: latest ?? shipment.tcgStatus, lastEventAt });
+    // Cancelled in the courier portal rather than from the order.
+    if (status === "cancelled" && shipment.status !== "cancelled") await clearOrderTracking(ctx, shipment);
 
     // Move the order along with the parcel, and tell the customer.
     const order = await ctx.db.get(shipment.orderId);
