@@ -50,6 +50,8 @@ export default defineSchema({
     icon: v.optional(v.string()),
     description: v.optional(v.string()),
     active: v.optional(v.boolean()),
+    // Box size used for courier quotes when a product has none of its own.
+    defaultParcelSizeId: v.optional(v.id("parcelSizes")),
   })
     .index("by_slug", ["slug"])
     .index("by_parentId", ["parentId"])
@@ -76,6 +78,10 @@ export default defineSchema({
     }))),
     active: v.optional(v.boolean()),
     totalSold: v.optional(v.number()),
+    // Box size for courier quotes; falls back to the category's default.
+    parcelSizeId: v.optional(v.id("parcelSizes")),
+    // Too big to courier: orders holding it are collected from the shop.
+    collectOnly: v.optional(v.boolean()),
   })
     .index("by_brandId", ["brandId"])
     .index("by_modelId", ["modelId"])
@@ -175,6 +181,11 @@ export default defineSchema({
     // Who is delivering the order and their reference, set when it is shipped.
     courier: v.optional(v.string()),
     trackingNumber: v.optional(v.string()),
+    // "collect" when the customer collects from the shop; unset means delivery.
+    deliveryMethod: v.optional(v.union(v.literal("courier"), v.literal("collect"))),
+    // The courier service level the customer chose and paid for, e.g. "ECO".
+    shippingServiceLevel: v.optional(v.string()),
+    shippingServiceName: v.optional(v.string()),
     // Orders paid through PayPal before the switch to Ozow.
     paypalOrderId: v.optional(v.string()),
     notes: v.optional(v.string()),
@@ -379,7 +390,11 @@ export default defineSchema({
       province: v.string(),
       postalCode: v.string(),
     })),
-    // The parcel every order is booked as, until products carry box sizes.
+    // Live courier quotes at checkout instead of the flat shippingRate.
+    tcgLiveQuotes: v.optional(v.boolean()),
+    // Rand added to every courier quote, e.g. for packaging.
+    tcgMarkup: v.optional(v.number()),
+    // The parcel used for products with no box size, and in Phase 1 bookings.
     tcgParcel: v.optional(v.object({
       lengthCm: v.number(),
       widthCm: v.number(),
@@ -433,4 +448,35 @@ export default defineSchema({
   })
     .index("by_shipmentId", ["shipmentId"])
     .index("by_shipment_event", ["shipmentId", "tcgEventId"]),
+
+  // Standard boxes parts are shipped in, for courier quotes.
+  parcelSizes: defineTable({
+    name: v.string(),
+    lengthCm: v.number(),
+    widthCm: v.number(),
+    heightCm: v.number(),
+    // Typical packed weight of one box.
+    weightKg: v.number(),
+    // How many units of a part fit in one box.
+    itemsPerParcel: v.number(),
+    sortOrder: v.number(),
+  }),
+
+  // A courier quote shown at checkout. The order is priced from it, so the
+  // browser never sends a shipping price.
+  shippingQuotes: defineTable({
+    // What was quoted: the cart and the delivery address, in a fixed form.
+    itemsKey: v.string(),
+    addressKey: v.string(),
+    options: v.array(v.object({
+      code: v.string(),
+      name: v.string(),
+      // What the customer pays (courier price plus markup), rand.
+      price: v.number(),
+      courierPrice: v.number(),
+      deliveryFrom: v.optional(v.string()),
+      deliveryTo: v.optional(v.string()),
+    })),
+    expiresAt: v.number(),
+  }).index("by_expiresAt", ["expiresAt"]),
 });

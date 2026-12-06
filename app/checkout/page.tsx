@@ -18,6 +18,7 @@ import { z } from 'zod'
 import SmartImage from '@/components/ui/SmartImage'
 import { getErrorMessage } from '@/lib/errors'
 import { formatPrice } from '@/lib/format'
+import { DeliveryPanel, useDeliveryQuote } from './DeliveryOptions'
 
 // The payment step is only needed at the end, so it's kept out of the
 // checkout page's initial bundle and fetched when the user reaches Payment.
@@ -76,7 +77,6 @@ export default function CheckoutPage() {
   const storeSettings = useQuery(api.settings.get)
 const taxEnabled = storeSettings?.taxEnabled ?? false
 const taxRatePercent = storeSettings?.taxRate ?? 0
-const shippingRateSetting = storeSettings?.shippingRate ?? 250
 
 const [currentStep, setCurrentStep] = useState<Step>('Address')
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null)
@@ -110,9 +110,24 @@ const [currentStep, setCurrentStep] = useState<Step>('Address')
   )
   const discount = promoCheck?.ok ? promoCheck.discount : 0
 
-const shipping = shippingRateSetting
+  // Delivery: the flat rate, collect in store, or a live Courier Guy quote
+  // for the chosen address. The server re-checks whichever applies.
+  const cartItems = items.map((item) => ({ productId: item._id as Id<'products'>, quantity: item.quantity }))
+  const shippingInfo = useQuery(api.courier.checkoutShipping, { items: cartItems })
+  const deliveryMode = shippingInfo?.mode ?? 'flat'
+  const reviewAddress = isGuest ? guestDetails : addresses?.find((a) => a._id === selectedAddressId)
+  const deliveryQuote = useDeliveryQuote(currentStep !== 'Address' && deliveryMode === 'quote', cartItems, reviewAddress)
+  const [chosenLevel, setChosenLevel] = useState<string | null>(null)
+  const chosenOption = deliveryQuote.status === 'ready'
+    ? deliveryQuote.options.find((o) => o.code === chosenLevel) ?? deliveryQuote.options[0]
+    : null
+  // null while the price isn't known yet.
+  const shipping: number | null =
+    deliveryMode === 'collect' ? 0
+      : deliveryMode === 'quote' ? chosenOption?.price ?? null
+        : shippingInfo?.flatRate ?? null
 const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
-  const grandTotal = totalPrice - discount + shipping + tax
+  const grandTotal = totalPrice - discount + (shipping ?? 0) + tax
 
   // Redirect if cart is empty
   useEffect(() => {
@@ -172,13 +187,13 @@ const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
 
   const handleContinueToPayment = async () => {
     if (isGuest ? !guestDetails : !user?.id || !selectedAddress) return
+    if (shipping === null) return
+    const delivery = deliveryMode === 'quote' && deliveryQuote.status === 'ready' && chosenOption
+      ? { quoteId: deliveryQuote.quoteId, serviceLevelCode: chosenOption.code }
+      : undefined
     setIsProcessing(true)
     try {
       // Send only what was chosen: the server prices the order itself.
-      const cartItems = items.map((item) => ({
-        productId: item._id as Id<'products'>,
-        quantity: item.quantity,
-      }))
       const promoCode = promoCheck?.ok ? promoCheck.code : undefined
       let created
       if (isGuest && guestDetails) {
@@ -189,6 +204,7 @@ const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
           address,
           promoCode,
           company: companyArg,
+          delivery,
           previous: guestOrder ?? undefined,
         })
         setGuestOrder({ id: guestCreated.orderId, token: guestCreated.guestToken })
@@ -199,6 +215,7 @@ const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
           shippingAddressId: selectedAddress!._id as Id<'addresses'>,
           promoCode,
           company: companyArg,
+          delivery,
         })
       }
       if (Math.abs(created.total - grandTotal) >= 0.01) {
@@ -210,7 +227,10 @@ const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
       setOrderTotal(created.total)
       setCurrentStep('Payment')
     } catch (err) {
-      toast.error(getErrorMessage(err, 'Failed to create order'))
+      const message = getErrorMessage(err, 'Failed to create order')
+      toast.error(message)
+      // An expired or out-of-date delivery price: fetch fresh options.
+      if (deliveryQuote.status === 'ready' && /delivery option|delivery price/i.test(message)) deliveryQuote.retry()
     } finally {
       setIsProcessing(false)
     }
@@ -386,6 +406,16 @@ const tax = taxEnabled ? (totalPrice - discount) * (taxRatePercent / 100) : 0
                   company={company}
                   onCompanyChange={setCompany}
                   shipping={shipping}
+                  delivery={
+                    <DeliveryPanel
+                      mode={deliveryMode}
+                      collectFrom={shippingInfo?.collectFrom ?? null}
+                      quote={deliveryQuote}
+                      selected={chosenOption}
+                      onSelect={setChosenLevel}
+                    />
+                  }
+                  collect={deliveryMode === 'collect'}
                   tax={tax}
                   taxEnabled={taxEnabled}
                   taxRatePercent={taxRatePercent}
@@ -661,6 +691,11 @@ function AddressStep({
   )
 }
 
+function shippingLabel(shipping: number | null) {
+  if (shipping === null) return 'At review'
+  return shipping === 0 ? 'Free' : formatPrice(shipping)
+}
+
 /* ─── Review Step ─── */
 interface ReviewStepProps {
   items: Array<{ _id: string; name: string; price: number; quantity: number; image?: string; category?: string }>
@@ -681,7 +716,10 @@ interface ReviewStepProps {
   promoCode?: string
   company: { name: string; vatNumber: string }
   onCompanyChange: (company: { name: string; vatNumber: string }) => void
-  shipping: number
+  /** null until the delivery price is known; Continue waits for it. */
+  shipping: number | null
+  delivery: React.ReactNode
+  collect: boolean
   tax: number
   taxEnabled: boolean
   taxRatePercent: number
@@ -701,6 +739,8 @@ function ReviewStep({
   company,
   onCompanyChange,
   shipping,
+  delivery,
+  collect,
   tax,
   taxEnabled,
   taxRatePercent,
@@ -726,7 +766,7 @@ function ReviewStep({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
-          Delivering To
+          {collect ? 'Your Details' : 'Delivering To'}
         </h3>
         <p className="font-medium text-foreground">{selectedAddress.name}</p>
         <p className="text-sm text-muted-foreground">{selectedAddress.street}</p>
@@ -741,6 +781,8 @@ function ReviewStep({
           </p>
         )}
       </div>
+
+      {delivery}
 
       {/* Company details for the invoice */}
       <CompanyDetails company={company} onChange={onCompanyChange} />
@@ -785,8 +827,8 @@ function ReviewStep({
             </div>
           )}
           <div className="flex justify-between text-muted-foreground">
-            <span>Shipping</span>
-            <span>{shipping === 0 ? 'Free' : `${formatPrice(shipping)}`}</span>
+            <span>{collect ? 'Collection' : 'Shipping'}</span>
+            <span>{shippingLabel(shipping)}</span>
           </div>
         {taxEnabled && (
           <div className="flex justify-between text-muted-foreground">
@@ -816,7 +858,7 @@ function ReviewStep({
         </button>
         <button
           onClick={onContinue}
-          disabled={isProcessing}
+          disabled={isProcessing || shipping === null}
           className="btn-accent flex items-center justify-center gap-2 disabled:opacity-50 text-white w-full md:w-auto"
         >
           {isProcessing ? (
@@ -844,7 +886,7 @@ interface OrderSidebarProps {
   totalPrice: number
   discount: number
   children?: React.ReactNode
-  shipping: number
+  shipping: number | null
   tax: number
   taxEnabled: boolean
   taxRatePercent: number
@@ -893,7 +935,7 @@ function OrderSidebar({ items, totalPrice, discount, shipping, tax, taxEnabled, 
         )}
         <div className="flex justify-between text-sm text-muted-foreground">
           <span>Shipping</span>
-          <span>{shipping === 0 ? 'Free' : `${formatPrice(shipping)}`}</span>
+          <span>{shippingLabel(shipping)}</span>
         </div>
         {taxEnabled && (
           <div className="flex justify-between text-sm text-muted-foreground">

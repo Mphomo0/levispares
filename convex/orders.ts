@@ -7,7 +7,7 @@ import { clearCartAfterPayment } from "./carts";
 import { applyPromotion, countPromotionUse } from "./promotions";
 import { assignInvoiceNumber } from "./invoices";
 import { internal } from "./_generated/api";
-import { cancelShipmentForOrder, scheduleBookingIfEnabled } from "./courier";
+import { cancelShipmentForOrder, deliveryChoiceValidator, resolveShipping, scheduleBookingIfEnabled } from "./courier";
 
 // Stock is held back for an order from the moment it is paid until it is
 // cancelled (or moved back to pending).
@@ -288,6 +288,7 @@ async function priceOrder(
   ctx: QueryCtx,
   items: Array<{ productId: Id<"products">; quantity: number }>,
   promoCode: string | undefined,
+  delivery: Awaited<ReturnType<typeof resolveShipping>>,
 ) {
   if (items.length === 0) throw new ConvexError("Your cart is empty");
 
@@ -333,7 +334,7 @@ async function priceOrder(
     .query("storeSettings")
     .withIndex("by_key", (q) => q.eq("key", "global"))
     .first();
-  const shipping = round2(settings?.shippingRate ?? 250);
+  const shipping = round2(delivery.shipping);
   const taxable = round2(subtotal - discount);
   const taxRate = settings?.taxEnabled ? settings.taxRate ?? 0 : 0;
   const tax = round2(taxable * (taxRate / 100));
@@ -350,6 +351,10 @@ async function priceOrder(
       total,
       promotionId: promo?.promotion._id,
       promoCode: promo?.promotion.code,
+      // Set explicitly so a refreshed order drops an earlier choice.
+      deliveryMethod: delivery.deliveryMethod,
+      shippingServiceLevel: delivery.shippingServiceLevel,
+      shippingServiceName: delivery.shippingServiceName,
     },
   };
 }
@@ -368,6 +373,8 @@ function priced(orderId: Id<"orders">, { lines, fields }: Awaited<ReturnType<typ
     discount: fields.discount,
     promoCode: fields.promoCode,
     shipping: fields.shipping,
+    deliveryMethod: fields.deliveryMethod,
+    shippingServiceName: fields.shippingServiceName,
     tax: fields.tax,
     total: fields.total,
     items: lines.map((line) => ({ name: line.name, price: line.price, quantity: line.quantity })),
@@ -383,6 +390,7 @@ export const create = mutation({
     notes: v.optional(v.string()),
     promoCode: v.optional(v.string()),
     company: companyValidator,
+    delivery: v.optional(deliveryChoiceValidator),
   },
   handler: async (ctx, args) => {
     const userId = await getUserIdFromAuth(ctx);
@@ -408,7 +416,8 @@ export const create = mutation({
       }
     }
 
-    const pricing = await priceOrder(ctx, args.items, args.promoCode);
+    const delivery = await resolveShipping(ctx, args.items, shippingSnapshot, args.delivery);
+    const pricing = await priceOrder(ctx, args.items, args.promoCode, delivery);
 
     // One open checkout per customer: reuse their unpaid order (and clear any
     // older unpaid duplicates) instead of adding another each time they
@@ -474,6 +483,7 @@ export const createGuest = mutation({
     notes: v.optional(v.string()),
     promoCode: v.optional(v.string()),
     company: companyValidator,
+    delivery: v.optional(deliveryChoiceValidator),
     previous: v.optional(v.object({ id: v.id("orders"), token: v.string() })),
   },
   handler: async (ctx, args) => {
@@ -489,7 +499,8 @@ export const createGuest = mutation({
       throw new ConvexError("Your delivery address is too long");
     }
 
-    const pricing = await priceOrder(ctx, args.items, args.promoCode);
+    const delivery = await resolveShipping(ctx, args.items, address, args.delivery);
+    const pricing = await priceOrder(ctx, args.items, args.promoCode, delivery);
     const fields = {
       ...pricing.fields,
       ...companyFields(args.company),

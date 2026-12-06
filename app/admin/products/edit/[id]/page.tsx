@@ -1,6 +1,7 @@
 'use client'
 
 import ProductForm from '@/components/admin/ProductForm'
+import ProductShippingCard from '@/components/admin/ProductShippingCard'
 import { Button } from '@/components/ui/button'
 import { useRouter } from 'next/navigation'
 import { useQuery } from 'convex/react'
@@ -47,6 +48,7 @@ export default function EditProductPage({ params }: { params: Promise<{ id: stri
       </div>
 
       <ProductForm initialData={product} isEditing />
+      <ProductShippingCard productId={productId} />
     </div>
   )
 }

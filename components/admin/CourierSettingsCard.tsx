@@ -12,6 +12,8 @@ import { getErrorMessage } from '@/lib/errors'
 
 type Form = {
   enabled: boolean
+  liveQuotes: boolean
+  markup: string
   serviceLevel: string
   company: string
   contactName: string
@@ -45,6 +47,8 @@ export default function CourierSettingsCard() {
       const p = saved.parcel
       setForm({
         enabled: saved.enabled,
+        liveQuotes: saved.liveQuotes,
+        markup: String(saved.markup),
         serviceLevel: saved.serviceLevel,
         company: c?.company ?? '',
         contactName: c?.contactName ?? '',
@@ -72,6 +76,8 @@ export default function CourierSettingsCard() {
     try {
       await update({
         enabled: form.enabled,
+        liveQuotes: form.enabled && form.liveQuotes,
+        markup: Number(form.markup || 0),
         serviceLevel: form.serviceLevel,
         collection: {
           company: form.company,
@@ -132,6 +138,27 @@ export default function CourierSettingsCard() {
               Book paid orders with The Courier Guy automatically
             </label>
 
+            <div className="space-y-3 rounded-lg border border-border p-4">
+              <label className="flex items-center gap-3 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={form.enabled && form.liveQuotes}
+                  disabled={!form.enabled}
+                  onChange={(e) => set('liveQuotes', e.target.checked)}
+                  className="h-4 w-4"
+                />
+                Charge live Courier Guy prices at checkout
+              </label>
+              <p className="text-xs text-muted-foreground">
+                Customers see the courier&apos;s delivery options for their address and pick one. If a price can&apos;t be fetched,
+                checkout waits until it can. While this is off, the flat shipping rate below is charged. Set up{' '}
+                <a href="/admin/shipping" className="underline">box sizes</a> first so prices match what you send.
+              </p>
+              <div className="max-w-xs">
+                {field('markup', 'Markup added to each price (R)', { type: 'number', min: 0, step: 'any' })}
+              </div>
+            </div>
+
             <div>
               <h4 className="text-sm font-semibold mb-2">Collection address</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -160,8 +187,8 @@ export default function CourierSettingsCard() {
             <div>
               <h4 className="text-sm font-semibold mb-1">Booking</h4>
               <p className="text-xs text-muted-foreground mb-2">
-                Every order is booked as this one parcel for now. The service level code comes from your Courier Guy account,
-                for example ECO (economy) or ONX (overnight).
+                The service level is used when the customer didn&apos;t choose one (flat-rate orders). The box below is used for any
+                product without a box size. Codes come from your Courier Guy account, for example ECO (economy) or ONX (overnight).
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
                 {field('serviceLevel', 'Service level', { maxLength: 20 })}

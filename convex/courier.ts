@@ -1,5 +1,5 @@
 import { v, ConvexError } from "convex/values";
-import { internalAction, internalMutation, internalQuery, mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, MutationCtx, QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isAdmin, requireAdmin } from "./lib/auth";
@@ -15,7 +15,15 @@ import {
   parseCreatedShipment,
   parseLabelUrl,
   parseTracking,
+  addressKey,
+  buildRatesBody,
+  itemsKey,
+  packParcels,
+  parseRates,
+  type BoxSize,
+  type QuoteAddress,
   type ShipmentStatus,
+  type TcgParcel,
 } from "./lib/tcg";
 
 // ---------------------------------------------------------------------------
@@ -91,6 +99,8 @@ export const getSettings = query({
       serviceLevel: s?.tcgServiceLevel ?? "ECO",
       collection: s?.tcgCollection ?? null,
       parcel: s?.tcgParcel ?? null,
+      liveQuotes: s?.tcgLiveQuotes ?? false,
+      markup: s?.tcgMarkup ?? 0,
       // Whether the server side is ready, without revealing the values.
       apiConfigured: Boolean(process.env.TCG_API_KEY && process.env.TCG_API_BASE),
       webhookConfigured: Boolean(process.env.TCG_WEBHOOK_SECRET),
@@ -104,6 +114,8 @@ export const updateSettings = mutation({
     serviceLevel: v.string(),
     collection: collectionValidator,
     parcel: parcelValidator,
+    liveQuotes: v.optional(v.boolean()),
+    markup: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -124,7 +136,18 @@ export const updateSettings = mutation({
       throw new ConvexError("Parcel sizes must be numbers above 0");
     }
 
-    const patch = { tcgEnabled: args.enabled, tcgServiceLevel: serviceLevel, tcgCollection: collection, tcgParcel: p };
+    const markup = args.markup ?? 0;
+    if (!Number.isFinite(markup) || markup < 0 || markup > 10_000) throw new ConvexError("The markup must be 0 or more");
+    if (args.liveQuotes && !args.enabled) throw new ConvexError("Switch The Courier Guy on before live quotes");
+
+    const patch = {
+      tcgEnabled: args.enabled,
+      tcgServiceLevel: serviceLevel,
+      tcgCollection: collection,
+      tcgParcel: p,
+      tcgLiveQuotes: args.liveQuotes ?? false,
+      tcgMarkup: Math.round(markup * 100) / 100,
+    };
     const existing = await readSettings(ctx);
     if (existing) await ctx.db.patch(existing._id, patch);
     else await ctx.db.insert("storeSettings", { key: "global", ...patch });
@@ -179,6 +202,7 @@ export const claimBooking = internalMutation({
     if (!settings?.tcgEnabled) return null;
     const order = await ctx.db.get(args.orderId);
     if (!order || order.status === "pending" || order.status === "cancelled") return null;
+    if (order.deliveryMethod === "collect") return null;
     if (await activeShipment(ctx, args.orderId)) return null;
     return await ctx.db.insert("shipments", { orderId: args.orderId, status: "booking" });
   },
@@ -196,13 +220,21 @@ export const bookingContext = internalQuery({
       postalCode: saved.postalCode, country: saved.country, phone: saved.phone,
     } : null);
     const user = order.userId ? await ctx.db.get(order.userId) : null;
+    const items = await ctx.db
+      .query("orderItems")
+      .withIndex("by_orderId", (q) => q.eq("orderId", args.orderId))
+      .collect();
+    const parcels = settings?.tcgParcel
+      ? await parcelsFor(ctx, items.map((i) => ({ productId: i.productId, quantity: i.quantity })), settings.tcgParcel)
+      : null;
     return {
       delivery,
       email: user?.email ?? order.guestEmail,
       reference: order.invoiceNumber ?? order._id.slice(-8).toUpperCase(),
       collection: settings?.tcgCollection,
-      parcel: settings?.tcgParcel,
-      serviceLevelCode: settings?.tcgServiceLevel,
+      parcels,
+      // The speed the customer paid for; orders from before live quotes use the default.
+      serviceLevelCode: order.shippingServiceLevel ?? settings?.tcgServiceLevel,
     };
   },
 });
@@ -215,7 +247,7 @@ export const bookShipment = internalAction({
 
     const c = await ctx.runQuery(internal.courier.bookingContext, { orderId: args.orderId });
     const problems = c ? bookingProblems(c) : ["the order was not found"];
-    if (problems.length || !c?.collection || !c.parcel || !c.serviceLevelCode || !c.delivery) {
+    if (problems.length || !c?.collection || !c.parcels?.length || !c.serviceLevelCode || !c.delivery) {
       await ctx.runMutation(internal.courier.recordFailed, { shipmentId, error: `Not booked: ${problems.join("; ")}` });
       return;
     }
@@ -228,7 +260,7 @@ export const bookShipment = internalAction({
           collection: c.collection,
           delivery: c.delivery,
           email: c.email ?? "",
-          parcel: c.parcel,
+          parcels: c.parcels,
           serviceLevelCode: c.serviceLevelCode,
           reference: c.reference,
         }),
@@ -574,5 +606,297 @@ export const trackingForCustomer = query({
       trackingReference: shipment.trackingReference,
       events: await eventsFor(ctx, shipment._id),
     };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: box sizes and live quotes at checkout
+
+const QUOTE_TTL_MS = 30 * 60 * 1000;
+const QUOTE_FAILED = "We can't calculate delivery right now. Please try again in a moment, or contact us to order.";
+
+type CartItem = { productId: Id<"products">; quantity: number };
+
+const cartValidator = v.array(v.object({ productId: v.id("products"), quantity: v.number() }));
+
+const quoteAddressValidator = v.object({
+  street: v.string(),
+  suburb: v.optional(v.string()),
+  city: v.string(),
+  province: v.optional(v.string()),
+  postalCode: v.string(),
+});
+
+/** The box a product ships in: its own size, else its category's default. */
+async function boxSizeFor(ctx: { db: QueryCtx["db"] }, product: Doc<"products">): Promise<BoxSize | null> {
+  const sizeId = product.parcelSizeId ?? (await ctx.db.get(product.categoryId))?.defaultParcelSizeId;
+  const size = sizeId ? await ctx.db.get(sizeId) : null;
+  return size ? { lengthCm: size.lengthCm, widthCm: size.widthCm, heightCm: size.heightCm, weightKg: size.weightKg, itemsPerParcel: size.itemsPerParcel } : null;
+}
+
+async function parcelsFor(ctx: { db: QueryCtx["db"] }, items: CartItem[], fallback: TcgParcel) {
+  const lines = [];
+  for (const item of items) {
+    const product = await ctx.db.get(item.productId);
+    lines.push({ quantity: item.quantity, size: product ? await boxSizeFor(ctx, product) : null });
+  }
+  return packParcels(lines, fallback);
+}
+
+type ShippingMode = "flat" | "quote" | "collect";
+
+/** How this cart is delivered: collected (a part too big to courier), quoted live, or the flat rate. */
+async function shippingMode(ctx: { db: QueryCtx["db"] }, items: CartItem[]): Promise<ShippingMode> {
+  for (const item of items) {
+    if ((await ctx.db.get(item.productId))?.collectOnly) return "collect";
+  }
+  const settings = await readSettings(ctx);
+  return settings?.tcgEnabled && settings.tcgLiveQuotes ? "quote" : "flat";
+}
+
+/** What checkout should show for delivery before an address is entered. */
+export const checkoutShipping = query({
+  args: { items: cartValidator },
+  handler: async (ctx, args) => {
+    const settings = await readSettings(ctx);
+    const mode = await shippingMode(ctx, args.items.slice(0, 100));
+    const collection = settings?.tcgCollection;
+    return {
+      mode,
+      flatRate: Math.round((settings?.shippingRate ?? 250) * 100) / 100,
+      // Where collect-only orders are picked up.
+      collectFrom: mode === "collect" && collection
+        ? [collection.company, collection.street, collection.suburb, collection.city].filter(Boolean).join(", ")
+        : null,
+    };
+  },
+});
+
+export const quoteContext = internalQuery({
+  args: { items: cartValidator },
+  handler: async (ctx, args) => {
+    const settings = await readSettings(ctx);
+    const mode = await shippingMode(ctx, args.items);
+    return {
+      mode,
+      collection: settings?.tcgCollection ?? null,
+      parcels: settings?.tcgParcel ? await parcelsFor(ctx, args.items, settings.tcgParcel) : null,
+      markup: settings?.tcgMarkup ?? 0,
+    };
+  },
+});
+
+export const saveQuote = internalMutation({
+  args: {
+    itemsKey: v.string(),
+    addressKey: v.string(),
+    options: v.array(v.object({
+      code: v.string(), name: v.string(), price: v.number(), courierPrice: v.number(),
+      deliveryFrom: v.optional(v.string()), deliveryTo: v.optional(v.string()),
+    })),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    // Tidy up a few expired quotes each time a new one is made.
+    const stale = await ctx.db.query("shippingQuotes").withIndex("by_expiresAt", (q) => q.lt("expiresAt", now)).take(20);
+    for (const old of stale) await ctx.db.delete(old._id);
+    return await ctx.db.insert("shippingQuotes", { ...args, expiresAt: now + QUOTE_TTL_MS });
+  },
+});
+
+/** Live delivery options for a cart and address. Throws a customer-friendly error when quoting fails. */
+export const quote = action({
+  args: { items: cartValidator, address: quoteAddressValidator },
+  handler: async (ctx, args): Promise<{ quoteId: Id<"shippingQuotes">; options: Array<{ code: string; name: string; price: number; deliveryFrom?: string; deliveryTo?: string }> }> => {
+    if (args.items.length === 0 || args.items.length > 100) throw new ConvexError("Your cart is empty");
+    if (args.items.some((i) => !Number.isInteger(i.quantity) || i.quantity < 1 || i.quantity > 1000)) throw new ConvexError("Invalid quantity");
+    const address = {
+      street: args.address.street.trim().slice(0, 200),
+      suburb: args.address.suburb?.trim().slice(0, 200) || undefined,
+      city: args.address.city.trim().slice(0, 200),
+      province: args.address.province?.trim().slice(0, 200) || undefined,
+      postalCode: args.address.postalCode.trim().slice(0, 10),
+    };
+    if (!address.street || !address.city || !address.postalCode) throw new ConvexError("Please fill in your delivery address");
+
+    // Every quote calls the courier: cap how many the site makes.
+    const allowed = await ctx.runMutation(internal.rateLimits.hit, {
+      limits: [{ key: "courier-quote:all", limit: 600, windowMs: 60 * 60 * 1000 }],
+    });
+    if (!allowed) throw new ConvexError(QUOTE_FAILED);
+
+    const c = await ctx.runQuery(internal.courier.quoteContext, { items: args.items });
+    if (c.mode !== "quote") throw new ConvexError("Delivery for this order is not quoted live");
+    if (!c.collection) {
+      console.error("Courier quote failed: the collection address is not set");
+      throw new ConvexError(QUOTE_FAILED);
+    }
+    if (!c.parcels) throw new ConvexError("This order is too large to quote online. Please contact us for a delivery price.");
+
+    let result;
+    try {
+      result = await tcgRequest("/rates", { method: "POST", body: buildRatesBody({ collection: c.collection, delivery: address, parcels: c.parcels }) });
+    } catch (err) {
+      console.error(`Courier quote failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw new ConvexError(QUOTE_FAILED);
+    }
+    if (!result.ok) {
+      console.error(`Courier quote failed: ${result.error}`);
+      throw new ConvexError(QUOTE_FAILED);
+    }
+    const rates = parseRates(result.body);
+    if (rates.length === 0) {
+      console.error("Courier quote returned no rates", JSON.stringify(result.body).slice(0, 500));
+      throw new ConvexError("The courier has no delivery options for this address. Please check it, or contact us.");
+    }
+
+    const options = rates.map((r) => ({ ...r, price: Math.round((r.courierPrice + c.markup) * 100) / 100 }));
+    const quoteId = await ctx.runMutation(internal.courier.saveQuote, {
+      itemsKey: itemsKey(args.items),
+      addressKey: addressKey(address),
+      options,
+    });
+    return { quoteId, options: options.map(({ courierPrice: _courier, ...o }) => { void _courier; return o; }) };
+  },
+});
+
+export const deliveryChoiceValidator = v.object({
+  quoteId: v.id("shippingQuotes"),
+  serviceLevelCode: v.string(),
+});
+
+/**
+ * The shipping charge and delivery fields for a new order, from the server's
+ * own records: the flat rate, collection (R0), or the live quote the customer
+ * chose, checked against the cart and address it was made for.
+ */
+export async function resolveShipping<A extends QuoteAddress>(
+  ctx: { db: QueryCtx["db"] },
+  items: CartItem[],
+  address: A | undefined,
+  choice: { quoteId: Id<"shippingQuotes">; serviceLevelCode: string } | undefined,
+): Promise<{ shipping: number; deliveryMethod?: "courier" | "collect"; shippingServiceLevel?: string; shippingServiceName?: string }> {
+  const mode = await shippingMode(ctx, items);
+  if (mode === "collect") return { shipping: 0, deliveryMethod: "collect" };
+  if (mode === "flat") {
+    const settings = await readSettings(ctx);
+    return { shipping: Math.round((settings?.shippingRate ?? 250) * 100) / 100 };
+  }
+
+  if (!choice) throw new ConvexError("Please choose a delivery option");
+  const quote = await ctx.db.get(choice.quoteId);
+  if (!quote || quote.expiresAt < Date.now()) throw new ConvexError("Your delivery price has expired. Please choose a delivery option again.");
+  if (quote.itemsKey !== itemsKey(items)) throw new ConvexError("Your cart changed. Please choose a delivery option again.");
+  if (!address || quote.addressKey !== addressKey(address)) throw new ConvexError("Your address changed. Please choose a delivery option again.");
+  const option = quote.options.find((o) => o.code === choice.serviceLevelCode);
+  if (!option) throw new ConvexError("Please choose a delivery option");
+  return { shipping: option.price, deliveryMethod: "courier", shippingServiceLevel: option.code, shippingServiceName: option.name };
+}
+
+// Box sizes (staff)
+
+const boxValidator = {
+  name: v.string(),
+  lengthCm: v.number(),
+  widthCm: v.number(),
+  heightCm: v.number(),
+  weightKg: v.number(),
+  itemsPerParcel: v.number(),
+};
+
+function checkBox(box: { name: string; lengthCm: number; widthCm: number; heightCm: number; weightKg: number; itemsPerParcel: number }) {
+  const name = box.name.trim();
+  if (!name || name.length > 60) throw new ConvexError("Give the box size a name");
+  if (![box.lengthCm, box.widthCm, box.heightCm, box.weightKg].every((n) => Number.isFinite(n) && n > 0 && n <= 500)) {
+    throw new ConvexError("Sizes and weight must be numbers above 0");
+  }
+  if (!Number.isInteger(box.itemsPerParcel) || box.itemsPerParcel < 1 || box.itemsPerParcel > 1000) {
+    throw new ConvexError("Items per box must be a whole number of 1 or more");
+  }
+  return { ...box, name };
+}
+
+export const listBoxSizes = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await isAdmin(ctx))) return null;
+    const sizes = await ctx.db.query("parcelSizes").collect();
+    return sizes.sort((a, b) => a.sortOrder - b.sortOrder || a._creationTime - b._creationTime);
+  },
+});
+
+export const saveBoxSize = mutation({
+  args: { id: v.optional(v.id("parcelSizes")), ...boxValidator },
+  handler: async (ctx, { id, ...box }) => {
+    await requireAdmin(ctx);
+    const clean = checkBox(box);
+    if (id) {
+      if (!(await ctx.db.get(id))) throw new ConvexError("Box size not found");
+      await ctx.db.patch(id, clean);
+      return id;
+    }
+    const count = (await ctx.db.query("parcelSizes").collect()).length;
+    if (count >= 30) throw new ConvexError("You can have up to 30 box sizes");
+    return await ctx.db.insert("parcelSizes", { ...clean, sortOrder: count });
+  },
+});
+
+export const deleteBoxSize = mutation({
+  args: { id: v.id("parcelSizes") },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    const usedByCategory = await ctx.db.query("categories").filter((q) => q.eq(q.field("defaultParcelSizeId"), args.id)).first();
+    const usedByProduct = await ctx.db.query("products").filter((q) => q.eq(q.field("parcelSizeId"), args.id)).first();
+    if (usedByCategory || usedByProduct) {
+      throw new ConvexError(`This box size is still used by ${usedByCategory ? `the category "${usedByCategory.name}"` : `the product "${usedByProduct!.name}"`}. Change those first.`);
+    }
+    await ctx.db.delete(args.id);
+  },
+});
+
+/** Categories with their default box size, for the shipping page. */
+export const categoryBoxSizes = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!(await isAdmin(ctx))) return null;
+    const categories = await ctx.db.query("categories").collect();
+    return categories
+      .map((c) => ({ _id: c._id, name: c.name, parentId: c.parentId, active: c.active !== false, defaultParcelSizeId: c.defaultParcelSizeId ?? null }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+});
+
+export const setCategoryBoxSize = mutation({
+  args: { categoryId: v.id("categories"), parcelSizeId: v.optional(v.id("parcelSizes")) },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    if (args.parcelSizeId && !(await ctx.db.get(args.parcelSizeId))) throw new ConvexError("Box size not found");
+    await ctx.db.patch(args.categoryId, { defaultParcelSizeId: args.parcelSizeId });
+  },
+});
+
+export const productShipping = query({
+  args: { productId: v.id("products") },
+  handler: async (ctx, args) => {
+    if (!(await isAdmin(ctx))) return null;
+    const product = await ctx.db.get(args.productId);
+    if (!product) return null;
+    const category = await ctx.db.get(product.categoryId);
+    const categorySize = category?.defaultParcelSizeId ? await ctx.db.get(category.defaultParcelSizeId) : null;
+    return {
+      parcelSizeId: product.parcelSizeId ?? null,
+      collectOnly: product.collectOnly ?? false,
+      categoryName: category?.name ?? null,
+      categorySizeName: categorySize?.name ?? null,
+    };
+  },
+});
+
+export const setProductShipping = mutation({
+  args: { productId: v.id("products"), parcelSizeId: v.optional(v.id("parcelSizes")), collectOnly: v.boolean() },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    if (args.parcelSizeId && !(await ctx.db.get(args.parcelSizeId))) throw new ConvexError("Box size not found");
+    await ctx.db.patch(args.productId, { parcelSizeId: args.parcelSizeId, collectOnly: args.collectOnly || undefined });
   },
 });

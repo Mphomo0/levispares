@@ -126,7 +126,13 @@ export default function OrderDetailsDialog({
               {(order.discount ?? 0) > 0 && (
                 <div className="flex justify-between"><span>Discount{order.promoCode ? ` (${order.promoCode})` : ''}</span><span>-{money(order.discount ?? 0)}</span></div>
               )}
-              <div className="flex justify-between"><span>Shipping</span><span>{money(order.shipping)}</span></div>
+              <div className="flex justify-between">
+                <span>
+                  {order.deliveryMethod === 'collect' ? 'Collect in store' : 'Shipping'}
+                  {order.shippingServiceName ? ` (${order.shippingServiceName})` : ''}
+                </span>
+                <span>{money(order.shipping)}</span>
+              </div>
               {order.tax > 0 && <div className="flex justify-between"><span>Tax</span><span>{money(order.tax)}</span></div>}
               <div className="flex justify-between font-bold border-t pt-1"><span>Total</span><span>{money(order.total)}</span></div>
             </section>
