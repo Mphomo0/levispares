@@ -20,6 +20,7 @@ export interface OrderEmailData {
   address?: {
     name: string;
     street: string;
+    suburb?: string;
     city: string;
     province?: string;
     postalCode: string;
@@ -63,7 +64,7 @@ function summaryHtml(data: OrderEmailData) {
     ? `
         <p style="font-size:14px;font-weight:bold;color:#111827;margin:24px 0 4px">Delivering to</p>
         <p style="font-size:14px;color:#374151;margin:0;line-height:1.5">
-          ${[data.address.name, data.address.street, `${data.address.city}${data.address.province ? `, ${data.address.province}` : ""} ${data.address.postalCode}`, data.address.country, data.address.phone]
+          ${[data.address.name, data.address.street, data.address.suburb, `${data.address.city}${data.address.province ? `, ${data.address.province}` : ""} ${data.address.postalCode}`, data.address.country, data.address.phone]
             .filter(Boolean).map((part) => escapeHtml(part!)).join("<br>")}
         </p>`
     : "";
@@ -87,7 +88,7 @@ function summaryText(data: OrderEmailData) {
     ...(data.tax > 0 ? [`VAT: ${formatPrice(data.tax)}`] : []),
     `Total: ${formatPrice(data.total)}`,
     ...(data.address
-      ? ["", "Delivering to:", data.address.name, data.address.street,
+      ? ["", "Delivering to:", data.address.name, data.address.street, ...(data.address.suburb ? [data.address.suburb] : []),
         `${data.address.city}${data.address.province ? `, ${data.address.province}` : ""} ${data.address.postalCode}`,
         data.address.country, ...(data.address.phone ? [data.address.phone] : [])]
       : []),
