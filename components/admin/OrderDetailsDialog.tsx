@@ -71,7 +71,7 @@ export default function OrderDetailsDialog({
             </section>
 
             <section>
-              <h4 className="font-semibold mb-1">Deliver to</h4>
+              <h4 className="font-semibold mb-1">{order.deliveryMethod === 'collect' ? 'Customer address' : 'Deliver to'}</h4>
               {order.shippingAddress ? (
                 <address className="not-italic text-muted-foreground">
                   <p className="text-foreground">{order.shippingAddress.name}</p>
@@ -97,7 +97,14 @@ export default function OrderDetailsDialog({
               )}
             </section>
 
-            <CourierPanel orderId={order._id} orderStatus={order.status} />
+            {order.deliveryMethod === 'collect' ? (
+              <section className="rounded-lg border border-border p-3 text-sm">
+                <h4 className="font-semibold mb-1">Collect in store</h4>
+                <p className="text-muted-foreground">The customer collects this order from the shop. It is not booked with a courier.</p>
+              </section>
+            ) : (
+              <CourierPanel orderId={order._id} orderStatus={order.status} />
+            )}
 
             {(order.status === 'shipped' || order.status === 'delivered' || order.courier || order.trackingNumber) && (
               <Tracking key={order._id} id={order._id} courier={order.courier} trackingNumber={order.trackingNumber} />
@@ -126,7 +133,13 @@ export default function OrderDetailsDialog({
               {(order.discount ?? 0) > 0 && (
                 <div className="flex justify-between"><span>Discount{order.promoCode ? ` (${order.promoCode})` : ''}</span><span>-{money(order.discount ?? 0)}</span></div>
               )}
-              <div className="flex justify-between"><span>Shipping</span><span>{money(order.shipping)}</span></div>
+              <div className="flex justify-between">
+                <span>
+                  {order.deliveryMethod === 'collect' ? 'Collect in store' : 'Shipping'}
+                  {order.shippingServiceName ? ` (${order.shippingServiceName})` : ''}
+                </span>
+                <span>{money(order.shipping)}</span>
+              </div>
               {order.tax > 0 && <div className="flex justify-between"><span>Tax</span><span>{money(order.tax)}</span></div>}
               <div className="flex justify-between font-bold border-t pt-1"><span>Total</span><span>{money(order.total)}</span></div>
             </section>

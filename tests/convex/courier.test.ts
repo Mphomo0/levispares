@@ -79,7 +79,7 @@ afterEach(() => {
 describe('Ship Logic helpers', () => {
   it('builds a shipment request from the order and settings', () => {
     const body = buildShipmentBody({
-      collection, parcel, serviceLevelCode: 'ECO', reference: 'INV-00042', email: 'a@example.com',
+      collection, parcels: [parcel], serviceLevelCode: 'ECO', reference: 'INV-00042', email: 'a@example.com',
       delivery: { name: 'Alice', street: '1 Main Road', suburb: 'Arcadia', city: 'Pretoria', province: 'Gauteng', postalCode: '0182', country: 'South Africa', phone: '0123456789' },
     })
     expect(body.delivery_address).toMatchObject({ street_address: '1 Main Road', local_area: 'Arcadia', city: 'Pretoria', zone: 'Gauteng', code: '0182', country: 'ZA', type: 'residential' })

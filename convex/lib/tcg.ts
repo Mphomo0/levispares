@@ -35,53 +35,75 @@ export type ShipmentStatus =
   | "booking" | "booked" | "collected" | "in_transit" | "out_for_delivery"
   | "delivered" | "problem" | "cancelled" | "failed";
 
+function collectionAddress(collection: TcgCollection) {
+  return {
+    type: "business",
+    company: collection.company,
+    street_address: collection.street,
+    local_area: collection.suburb ?? "",
+    city: collection.city,
+    zone: collection.province,
+    country: "ZA",
+    code: collection.postalCode,
+  };
+}
+
+function deliveryAddress(delivery: Omit<DeliveryAddress, "name" | "phone" | "country">) {
+  return {
+    type: "residential",
+    company: "",
+    street_address: delivery.street,
+    local_area: delivery.suburb ?? "",
+    city: delivery.city,
+    zone: delivery.province ?? "",
+    country: "ZA",
+    code: delivery.postalCode,
+  };
+}
+
+const parcelBody = (parcels: TcgParcel[]) => parcels.map((p) => ({
+  parcel_description: "Vehicle parts",
+  submitted_length_cm: p.lengthCm,
+  submitted_width_cm: p.widthCm,
+  submitted_height_cm: p.heightCm,
+  submitted_weight_kg: p.weightKg,
+}));
+
+export function buildRatesBody(args: {
+  collection: TcgCollection;
+  delivery: Omit<DeliveryAddress, "name" | "phone" | "country">;
+  parcels: TcgParcel[];
+}) {
+  return {
+    collection_address: collectionAddress(args.collection),
+    delivery_address: deliveryAddress(args.delivery),
+    parcels: parcelBody(args.parcels),
+  };
+}
+
 export function buildShipmentBody(args: {
   collection: TcgCollection;
   delivery: DeliveryAddress;
   email: string;
-  parcel: TcgParcel;
+  parcels: TcgParcel[];
   serviceLevelCode: string;
   reference: string;
 }) {
-  const { collection, delivery, parcel } = args;
+  const { collection, delivery } = args;
   return {
-    collection_address: {
-      type: "business",
-      company: collection.company,
-      street_address: collection.street,
-      local_area: collection.suburb ?? "",
-      city: collection.city,
-      zone: collection.province,
-      country: "ZA",
-      code: collection.postalCode,
-    },
+    collection_address: collectionAddress(collection),
     collection_contact: {
       name: collection.contactName,
       mobile_number: collection.phone,
       email: collection.email,
     },
-    delivery_address: {
-      type: "residential",
-      company: "",
-      street_address: delivery.street,
-      local_area: delivery.suburb ?? "",
-      city: delivery.city,
-      zone: delivery.province ?? "",
-      country: "ZA",
-      code: delivery.postalCode,
-    },
+    delivery_address: deliveryAddress(delivery),
     delivery_contact: {
       name: delivery.name,
       mobile_number: delivery.phone ?? "",
       email: args.email,
     },
-    parcels: [{
-      parcel_description: "Vehicle parts",
-      submitted_length_cm: parcel.lengthCm,
-      submitted_width_cm: parcel.widthCm,
-      submitted_height_cm: parcel.heightCm,
-      submitted_weight_kg: parcel.weightKg,
-    }],
+    parcels: parcelBody(args.parcels),
     customer_reference: args.reference,
     service_level_code: args.serviceLevelCode,
     mute_notifications: false,
@@ -91,14 +113,14 @@ export function buildShipmentBody(args: {
 /** Reasons a booking cannot be attempted, in words staff can act on. */
 export function bookingProblems(args: {
   collection?: TcgCollection;
-  parcel?: TcgParcel;
+  parcels?: TcgParcel[] | null;
   serviceLevelCode?: string;
   delivery?: DeliveryAddress | null;
   email?: string;
 }): string[] {
   const problems: string[] = [];
   if (!args.collection) problems.push("the collection address is not set in settings");
-  if (!args.parcel) problems.push("the default parcel size is not set in settings");
+  if (!args.parcels?.length) problems.push(`the order's parcels could not be worked out (no default parcel in settings, or more than ${MAX_PARCELS} boxes)`);
   if (!args.serviceLevelCode) problems.push("the service level is not set in settings");
   if (!args.delivery) problems.push("the order has no delivery address");
   else {
@@ -213,4 +235,72 @@ export function safeEqual(a: string, b: string) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: box sizes and live quotes
+
+export type BoxSize = TcgParcel & { itemsPerParcel: number };
+
+/** Most parcels one order may be quoted or booked as. */
+export const MAX_PARCELS = 30;
+
+/**
+ * The parcels an order ships as: each line packed into its box size
+ * (`itemsPerParcel` units to a box), or the default parcel, one unit each,
+ * when it has no size. Null when the order would need too many parcels.
+ */
+export function packParcels(lines: Array<{ quantity: number; size?: BoxSize | null }>, fallback: TcgParcel): TcgParcel[] | null {
+  const parcels: TcgParcel[] = [];
+  for (const line of lines) {
+    const size = line.size;
+    const perBox = size ? Math.max(1, Math.floor(size.itemsPerParcel)) : 1;
+    const boxes = Math.ceil(line.quantity / perBox);
+    if (parcels.length + boxes > MAX_PARCELS) return null;
+    const dims = size
+      ? { lengthCm: size.lengthCm, widthCm: size.widthCm, heightCm: size.heightCm, weightKg: size.weightKg }
+      : { ...fallback };
+    for (let i = 0; i < boxes; i++) parcels.push({ ...dims });
+  }
+  return parcels;
+}
+
+export type RateOption = { code: string; name: string; courierPrice: number; deliveryFrom?: string; deliveryTo?: string };
+
+/** Service levels and prices (VAT included) from a Ship Logic rates response, cheapest first. */
+export function parseRates(body: unknown): RateOption[] {
+  const list = isRecord(body) && Array.isArray(body.rates) ? body.rates : Array.isArray(body) ? body : [];
+  const options: RateOption[] = [];
+  for (const r of list) {
+    if (!isRecord(r)) continue;
+    const level = isRecord(r.service_level) ? r.service_level : {};
+    const code = str(level.code) ?? str(r.service_level_code);
+    const price = num(r.rate);
+    if (!code || price === undefined || price < 0) continue;
+    if (options.some((o) => o.code === code)) continue;
+    options.push({
+      code,
+      name: str(level.name) ?? code,
+      courierPrice: Math.round(price * 100) / 100,
+      deliveryFrom: str(level.delivery_date_from),
+      deliveryTo: str(level.delivery_date_to),
+    });
+  }
+  return options.sort((a, b) => a.courierPrice - b.courierPrice);
+}
+
+/** A fixed form of the cart, so a quote can be matched to the order made from it. */
+export function itemsKey(items: Array<{ productId: string; quantity: number }>) {
+  const merged = new Map<string, number>();
+  for (const i of items) merged.set(i.productId, (merged.get(i.productId) ?? 0) + i.quantity);
+  return [...merged].sort(([a], [b]) => a.localeCompare(b)).map(([id, q]) => `${id}:${q}`).join(",");
+}
+
+export type QuoteAddress = { street: string; suburb?: string; city: string; province?: string; postalCode: string };
+
+/** A fixed form of the delivery address, ignoring case and spacing. */
+export function addressKey(a: QuoteAddress) {
+  return [a.street, a.suburb ?? "", a.city, a.province ?? "", a.postalCode]
+    .map((part) => part.trim().toLowerCase().replace(/\s+/g, " "))
+    .join("|");
 }
