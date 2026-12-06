@@ -8,6 +8,7 @@ import {
   mapStatus,
   parseCreatedShipment,
   parseLabelUrl,
+  chooseServiceLevel,
   parseTracking,
   webhookReferences,
 } from '../../convex/lib/tcg'
@@ -41,7 +42,7 @@ const shipmentsFor = (t: T, orderId: Id<'orders'>) =>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 /** A fake Ship Logic: books, hands out a waybill link and serves the PDF. */
-function fakeShipLogic(overrides: { create?: () => Response } = {}) {
+function fakeShipLogic(overrides: { create?: () => Response; rates?: () => Response } = {}) {
   const calls: Array<{ url: string; method: string; body?: unknown }> = []
   const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
@@ -49,6 +50,7 @@ function fakeShipLogic(overrides: { create?: () => Response } = {}) {
     if (url.endsWith('/shipments') && init?.method === 'POST') {
       return overrides.create?.() ?? json({ id: 14135, short_tracking_reference: 'G9G', custom_tracking_reference: 'TCG-G9G', rate: 98.5, service_level_code: 'ECO', status: 'submitted' })
     }
+    if (url.endsWith('/rates') && overrides.rates) return overrides.rates()
     if (url.includes('/shipments/label')) return json({ url: 'https://files.example.com/label.pdf' })
     if (url === 'https://files.example.com/label.pdf') return new Response(new Blob(['%PDF-1.4 test'], { type: 'application/pdf' }))
     if (url.includes('/shipments/cancel')) return json({})
@@ -77,6 +79,14 @@ afterEach(() => {
 })
 
 describe('Ship Logic helpers', () => {
+  it('chooses the default service level if offered, else the cheapest', () => {
+    const opt = (code: string, courierPrice: number) => ({ code, name: code, courierPrice })
+    expect(chooseServiceLevel([opt('LPP', 120), opt('ECO', 150)], 'eco')).toBe('ECO')
+    expect(chooseServiceLevel([opt('LPP', 120), opt('LSP', 150)], 'ECO')).toBe('LPP')
+    expect(chooseServiceLevel([], 'ECO')).toBe('ECO')
+    expect(chooseServiceLevel([], undefined)).toBeUndefined()
+  })
+
   it('builds a shipment request from the order and settings', () => {
     const body = buildShipmentBody({
       collection, parcels: [parcel], serviceLevelCode: 'ECO', reference: 'INV-00042', email: 'a@example.com',
@@ -160,6 +170,38 @@ describe('booking paid orders with The Courier Guy', () => {
     await t.action(internal.courier.bookShipment, { orderId })
     expect(await shipmentsFor(t, orderId)).toHaveLength(1)
     expect(calls.filter((c) => c.url.endsWith('/shipments'))).toHaveLength(1)
+  })
+
+  it('books an order without a chosen speed with the cheapest one offered when the default is not', async () => {
+    const t = setup()
+    const s = await seed(t)
+    await enableCourier(t)
+    const orderId = await paidOrder(t, s)
+    const rates = { rates: [
+      { rate: 150, service_level: { code: 'LSP', name: 'Local Same Day' } },
+      { rate: 120, service_level: { code: 'LPP', name: 'Local Overnight' } },
+    ] }
+    const { calls } = fakeShipLogic({ rates: () => json(rates) })
+    await t.action(internal.courier.bookShipment, { orderId })
+
+    const create = calls.find((c) => c.url === 'https://api.example.test/shipments')!
+    expect(create.body).toMatchObject({ service_level_code: 'LPP' })
+    expect((await shipmentsFor(t, orderId))[0].status).toBe('booked')
+  })
+
+  it('keeps the default speed when the courier offers it', async () => {
+    const t = setup()
+    const s = await seed(t)
+    await enableCourier(t)
+    const orderId = await paidOrder(t, s)
+    const rates = { rates: [
+      { rate: 80, service_level: { code: 'LPP', name: 'Local Overnight' } },
+      { rate: 99.9, service_level: { code: 'ECO', name: 'Economy' } },
+    ] }
+    const { calls } = fakeShipLogic({ rates: () => json(rates) })
+    await t.action(internal.courier.bookShipment, { orderId })
+    const create = calls.find((c) => c.url === 'https://api.example.test/shipments')!
+    expect(create.body).toMatchObject({ service_level_code: 'ECO' })
   })
 
   it('flags the order for staff when booking fails, and lets them book again', async () => {
