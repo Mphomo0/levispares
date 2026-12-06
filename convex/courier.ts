@@ -515,6 +515,7 @@ export const rebook = mutation({
     if (!settings?.tcgEnabled) throw new ConvexError("Switch The Courier Guy on in settings first");
     const order = await ctx.db.get(args.orderId);
     if (!order || order.status === "pending" || order.status === "cancelled") throw new ConvexError("Only paid orders can be booked");
+    if (order.deliveryMethod === "collect") throw new ConvexError("This order is collected in store, not sent by courier");
     if (await activeShipment(ctx, args.orderId)) throw new ConvexError("This order already has a courier booking");
     await ctx.scheduler.runAfter(0, internal.courier.bookShipment, { orderId: args.orderId });
   },

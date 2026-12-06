@@ -162,6 +162,7 @@ describe('live delivery quotes at checkout', () => {
     }
     const shipments = await t.run((ctx) => ctx.db.query('shipments').withIndex('by_orderId', (q) => q.eq('orderId', created.orderId as Id<'orders'>)).collect())
     expect(shipments).toHaveLength(0)
+    await expect(asAdmin(t).mutation(api.courier.rebook, { orderId: created.orderId })).rejects.toThrow(/collected in store/)
   })
 
   it('keeps the flat rate while live quotes are off', async () => {

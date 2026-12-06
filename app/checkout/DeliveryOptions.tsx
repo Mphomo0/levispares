@@ -98,7 +98,7 @@ export function DeliveryPanel({
           <p className="font-medium text-foreground">Collect in store, no delivery charge</p>
           <p className="text-muted-foreground">
             Your order includes a part we can&apos;t send by courier, so it&apos;s collected from our shop
-            {collectFrom ? <>: <span className="text-foreground">{collectFrom}</span></> : '.'} We&apos;ll let you know when it&apos;s ready.
+            {collectFrom ? <>: <span className="text-foreground">{collectFrom}</span>.</> : '.'} We&apos;ll let you know when it&apos;s ready.
           </p>
         </div>
       ) : quote.status === 'loading' || quote.status === 'idle' ? (
