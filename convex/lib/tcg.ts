@@ -289,6 +289,17 @@ export function parseRates(body: unknown): RateOption[] {
   return options.sort((a, b) => a.courierPrice - b.courierPrice);
 }
 
+/**
+ * The service level to book when the customer didn't pick one: the default if the courier
+ * offers it for this route, otherwise the cheapest one offered. Falls back to the default
+ * when no rates are known.
+ */
+export function chooseServiceLevel(rates: RateOption[], preferred: string | undefined): string | undefined {
+  const wanted = preferred?.trim().toUpperCase();
+  const match = wanted ? rates.find((r) => r.code.toUpperCase() === wanted) : undefined;
+  return match?.code ?? rates[0]?.code ?? preferred;
+}
+
 /** A fixed form of the cart, so a quote can be matched to the order made from it. */
 export function itemsKey(items: Array<{ productId: string; quantity: number }>) {
   const merged = new Map<string, number>();

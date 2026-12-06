@@ -17,6 +17,7 @@ import {
   parseTracking,
   addressKey,
   buildRatesBody,
+  chooseServiceLevel,
   itemsKey,
   packParcels,
   parseRates,
@@ -233,8 +234,10 @@ export const bookingContext = internalQuery({
       reference: order.invoiceNumber ?? order._id.slice(-8).toUpperCase(),
       collection: settings?.tcgCollection,
       parcels,
-      // The speed the customer paid for; orders from before live quotes use the default.
+      // The speed the customer paid for; orders from before live quotes (or with live
+      // quotes off) use the default, checked against what the route offers at booking.
       serviceLevelCode: order.shippingServiceLevel ?? settings?.tcgServiceLevel,
+      chosenByCustomer: !!order.shippingServiceLevel,
     };
   },
 });
@@ -252,6 +255,21 @@ export const bookShipment = internalAction({
       return;
     }
 
+    // Not every speed runs on every route (local deliveries have no ECO), so when the
+    // customer didn't choose one, book a speed the courier actually offers here.
+    let serviceLevelCode = c.serviceLevelCode;
+    if (!c.chosenByCustomer) {
+      try {
+        const rates = await tcgRequest("/rates", {
+          method: "POST",
+          body: buildRatesBody({ collection: c.collection, delivery: c.delivery, parcels: c.parcels }),
+        });
+        if (rates.ok) serviceLevelCode = chooseServiceLevel(parseRates(rates.body), serviceLevelCode) ?? serviceLevelCode;
+      } catch {
+        // Book with the default; the booking itself reports any problem.
+      }
+    }
+
     let created;
     try {
       const result = await tcgRequest("/shipments", {
@@ -261,7 +279,7 @@ export const bookShipment = internalAction({
           delivery: c.delivery,
           email: c.email ?? "",
           parcels: c.parcels,
-          serviceLevelCode: c.serviceLevelCode,
+          serviceLevelCode,
           reference: c.reference,
         }),
       });
